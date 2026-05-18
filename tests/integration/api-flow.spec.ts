@@ -65,6 +65,16 @@ describe("automation api milestone-1 flow", () => {
 
       expect(researchResponse.body.data.keywords.length).toBeGreaterThan(0);
       expect(researchResponse.body.meta.correlationId).toBe("corr-1");
+
+      const replayResponse = await agent
+        .post("/api/keywords/research/run")
+        .set(buildHeaders(1))
+        .send({ seeds: ["pipe repair"] })
+        .expect(202);
+
+      expect(replayResponse.body.data.workflowRunId).toBe(researchResponse.body.data.workflowRunId);
+      expect(replayResponse.body.meta.requestId).toBe(researchResponse.body.meta.requestId);
+
       const keywordId = researchResponse.body.data.keywords[0].id as string;
 
       await agent

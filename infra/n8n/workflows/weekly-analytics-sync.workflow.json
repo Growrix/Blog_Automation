@@ -1,0 +1,171 @@
+{
+  "name": "BLOG-AUTOMATION - Weekly Analytics Sync",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "analytics-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 280]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": 1,
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "analytics-weekly-trigger",
+      "name": "Weekly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 440]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "analytics-api-base-url",
+              "name": "apiBaseUrl",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_BASE_URL || \"http://localhost:4000\"}}"
+            },
+            {
+              "id": "analytics-api-key",
+              "name": "apiKey",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_KEY || \"replace-me\"}}"
+            },
+            {
+              "id": "analytics-correlation-id",
+              "name": "correlationId",
+              "type": "string",
+              "value": "={{\"weekly-analytics-\" + $execution.id}}"
+            },
+            {
+              "id": "analytics-sync-idempotency",
+              "name": "syncIdempotencyKey",
+              "type": "string",
+              "value": "={{\"analytics-sync-\" + $execution.id}}"
+            },
+            {
+              "id": "analytics-refresh-idempotency",
+              "name": "refreshIdempotencyKey",
+              "type": "string",
+              "value": "={{\"analytics-refresh-\" + $execution.id}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "analytics-context",
+      "name": "Build Request Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [500, 360]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.apiBaseUrl + \"/api/analytics/sync\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$json.syncIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({}) }}"
+      },
+      "id": "analytics-sync-request",
+      "name": "Sync Analytics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [800, 360],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/analytics/weekly-report\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" }
+          ]
+        }
+      },
+      "id": "analytics-weekly-report-request",
+      "name": "Fetch Weekly Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 360],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/analytics/evaluate-refresh\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.refreshIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({}) }}"
+      },
+      "id": "analytics-refresh-request",
+      "name": "Evaluate Refresh Candidates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1400, 360],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Build Request Context", "type": "main", "index": 0 }]]
+    },
+    "Weekly Schedule": {
+      "main": [[{ "node": "Build Request Context", "type": "main", "index": 0 }]]
+    },
+    "Build Request Context": {
+      "main": [[{ "node": "Sync Analytics", "type": "main", "index": 0 }]]
+    },
+    "Sync Analytics": {
+      "main": [[{ "node": "Fetch Weekly Report", "type": "main", "index": 0 }]]
+    },
+    "Fetch Weekly Report": {
+      "main": [[{ "node": "Evaluate Refresh Candidates", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "weekly-analytics-sync-v1"
+}

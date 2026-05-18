@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
-import { AppError } from "../state/automation-store";
+import { AppError, type AutomationCommandContext } from "../state/automation-store";
 import type { RuntimeConfig } from "../runtime/config";
 
 declare global {
@@ -187,5 +187,19 @@ export function buildResponseMeta(request: Request, routeId: string) {
     routeId,
     requestId: request.requestContext?.requestId ?? "unknown-request",
     correlationId: request.requestContext?.correlationId ?? "unknown-correlation"
+  };
+}
+
+export function buildCommandContext(request: Request): AutomationCommandContext {
+  const idempotencyKey = request.header("x-idempotency-key");
+
+  if (typeof idempotencyKey !== "string" || idempotencyKey.trim().length === 0) {
+    throw new AppError("Missing x-idempotency-key header.", 400);
+  }
+
+  return {
+    correlationId: request.requestContext?.correlationId ?? randomUUID(),
+    idempotencyKey: idempotencyKey.trim(),
+    actorType: "api"
   };
 }

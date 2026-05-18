@@ -83,6 +83,43 @@ interface WorkflowRunRow {
   created_at: string;
 }
 
+interface CommandExecutionRow {
+  id: string;
+  route_id: string;
+  correlation_id: string;
+  idempotency_key: string;
+  actor_type: string;
+  request_hash: string;
+  state: "running" | "succeeded" | "failed" | "dead_letter";
+  attempt_count: number;
+  response_status: number | null;
+  response_json: string | null;
+  last_error: string | null;
+  workflow_run_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationCommandContext {
+  correlationId: string;
+  idempotencyKey: string;
+  actorType: "api";
+}
+
+export interface CommandExecutionStartResult {
+  kind: "execute" | "replay";
+  executionId?: string;
+  responseStatus?: number;
+  responseEnvelope?: unknown;
+  attemptCount?: number;
+}
+
+export interface CommandFailureResult {
+  state: "failed" | "dead_letter";
+  attemptCount: number;
+  deadLetterId?: string;
+}
+
 export class AppError extends Error {
   constructor(
     message: string,
@@ -98,6 +135,22 @@ function nowIso() {
 
 function parseJson<T>(value: string): T {
   return JSON.parse(value) as T;
+}
+
+function canonicalizeValue(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalizeValue(item)).join(",")}]`;
+  }
+
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, nestedValue]) => `${JSON.stringify(key)}:${canonicalizeValue(nestedValue)}`);
+
+  return `{${entries.join(",")}}`;
 }
 
 function hashString(input: string) {
@@ -177,13 +230,17 @@ function ensureStringArray(value: unknown, fallback: string[]) {
   return items.length > 0 ? items : fallback;
 }
 
-export interface AutomationStoreOptions extends DatabaseOptions {}
+export interface AutomationStoreOptions extends DatabaseOptions {
+  workflowMaxAttempts?: number;
+}
 
 export class AutomationStore {
   private readonly database: Database.Database;
+  private readonly workflowMaxAttempts: number;
 
   constructor(options: AutomationStoreOptions = {}) {
     this.database = openAutomationDatabase(options);
+    this.workflowMaxAttempts = options.workflowMaxAttempts ?? 3;
   }
 
   close() {
@@ -194,18 +251,23 @@ export class AutomationStore {
     workflowId: string,
     sourceStep: string,
     targetState: string,
-    metadata: Record<string, unknown>
+    metadata: Record<string, unknown>,
+    context: Partial<AutomationCommandContext> = {}
   ) {
-    const correlationId = randomUUID();
+    const correlationId = context.correlationId ?? randomUUID();
     const descriptor = buildWorkflowRunDescriptor(workflowId, correlationId);
     const workflowRun: WorkflowRunRow = {
       id: randomUUID(),
       workflow_id: descriptor.workflowId,
       correlation_id: descriptor.correlationId,
-      state: metadata.state === "failed" ? "failed" : descriptor.state,
+      state: metadata.state === "failed" ? "failed" : metadata.state === "dead_letter" ? "dead_letter" : "succeeded",
       source_step: sourceStep,
       target_state: targetState,
-      metadata_json: JSON.stringify(metadata),
+      metadata_json: JSON.stringify({
+        ...metadata,
+        actorType: context.actorType ?? "api",
+        idempotencyKey: context.idempotencyKey ?? null
+      }),
       created_at: nowIso()
     };
 
@@ -218,6 +280,163 @@ export class AutomationStore {
     ).run(workflowRun);
 
     return workflowRun;
+  }
+
+  private getCommandExecution(routeId: string, idempotencyKey: string) {
+    return this.database.prepare(
+      "SELECT * FROM command_executions WHERE route_id = ? AND idempotency_key = ?"
+    ).get(routeId, idempotencyKey) as CommandExecutionRow | undefined;
+  }
+
+  beginCommandExecution(
+    routeId: string,
+    body: unknown,
+    context: AutomationCommandContext
+  ): CommandExecutionStartResult {
+    const requestHash = canonicalizeValue(body ?? {});
+    const existing = this.getCommandExecution(routeId, context.idempotencyKey);
+
+    if (existing) {
+      if (existing.request_hash !== requestHash) {
+        throw new AppError(`Idempotency key conflict for route: ${routeId}`, 409);
+      }
+
+      if (existing.state === "succeeded" && existing.response_json && existing.response_status !== null) {
+        return {
+          kind: "replay",
+          responseStatus: existing.response_status,
+          responseEnvelope: parseJson<unknown>(existing.response_json)
+        };
+      }
+
+      if (existing.state === "running") {
+        throw new AppError(`Command is already running for route: ${routeId}`, 409);
+      }
+
+      if (existing.state === "dead_letter") {
+        throw new AppError(`Command is dead-lettered for route: ${routeId}`, 409);
+      }
+
+      const attemptCount = existing.attempt_count + 1;
+
+      this.database.prepare(
+        "UPDATE command_executions SET state = ?, attempt_count = ?, correlation_id = ?, updated_at = ? WHERE id = ?"
+      ).run("running", attemptCount, context.correlationId, nowIso(), existing.id);
+
+      return {
+        kind: "execute",
+        executionId: existing.id,
+        attemptCount
+      };
+    }
+
+    const executionId = randomUUID();
+    const createdAt = nowIso();
+
+    this.database.prepare(
+      `INSERT INTO command_executions (
+        id, route_id, correlation_id, idempotency_key, actor_type, request_hash, state, attempt_count,
+        response_status, response_json, last_error, workflow_run_id, created_at, updated_at
+      ) VALUES (
+        @id, @route_id, @correlation_id, @idempotency_key, @actor_type, @request_hash, @state, @attempt_count,
+        @response_status, @response_json, @last_error, @workflow_run_id, @created_at, @updated_at
+      )`
+    ).run({
+      id: executionId,
+      route_id: routeId,
+      correlation_id: context.correlationId,
+      idempotency_key: context.idempotencyKey,
+      actor_type: context.actorType,
+      request_hash: requestHash,
+      state: "running",
+      attempt_count: 1,
+      response_status: null,
+      response_json: null,
+      last_error: null,
+      workflow_run_id: null,
+      created_at: createdAt,
+      updated_at: createdAt
+    });
+
+    return {
+      kind: "execute",
+      executionId,
+      attemptCount: 1
+    };
+  }
+
+  completeCommandExecution(
+    executionId: string,
+    responseStatus: number,
+    responseEnvelope: unknown,
+    workflowRunId?: string
+  ) {
+    this.database.prepare(
+      `UPDATE command_executions
+       SET state = ?, response_status = ?, response_json = ?, workflow_run_id = ?, last_error = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      "succeeded",
+      responseStatus,
+      JSON.stringify(responseEnvelope),
+      workflowRunId ?? null,
+      null,
+      nowIso(),
+      executionId
+    );
+  }
+
+  failCommandExecution(
+    executionId: string,
+    requestBody: unknown,
+    error: unknown
+  ): CommandFailureResult {
+    const execution = this.database.prepare("SELECT * FROM command_executions WHERE id = ?").get(executionId) as CommandExecutionRow | undefined;
+
+    if (!execution) {
+      throw new AppError(`Command execution not found: ${executionId}`, 404);
+    }
+
+    const errorMessage = error instanceof Error ? error.message : "Unknown execution error";
+    const nextState = execution.attempt_count >= this.workflowMaxAttempts ? "dead_letter" : "failed";
+
+    this.database.prepare(
+      "UPDATE command_executions SET state = ?, last_error = ?, updated_at = ? WHERE id = ?"
+    ).run(nextState, errorMessage, nowIso(), executionId);
+
+    if (nextState === "dead_letter") {
+      const deadLetterId = randomUUID();
+
+      this.database.prepare(
+        `INSERT INTO dead_letters (
+          id, command_execution_id, route_id, correlation_id, idempotency_key, actor_type, request_hash, error_message, payload_json, created_at
+        ) VALUES (
+          @id, @command_execution_id, @route_id, @correlation_id, @idempotency_key, @actor_type, @request_hash, @error_message, @payload_json, @created_at
+        )`
+      ).run({
+        id: deadLetterId,
+        command_execution_id: execution.id,
+        route_id: execution.route_id,
+        correlation_id: execution.correlation_id,
+        idempotency_key: execution.idempotency_key,
+        actor_type: execution.actor_type,
+        request_hash: execution.request_hash,
+        error_message: errorMessage,
+        payload_json: JSON.stringify(requestBody ?? {}),
+        created_at: nowIso()
+      });
+
+      return {
+        state: "dead_letter",
+        attemptCount: execution.attempt_count,
+        deadLetterId
+      };
+    }
+
+    return {
+      state: "failed",
+      attemptCount: execution.attempt_count
+    };
   }
 
   private getKeywordRow(keywordId: string) {
@@ -268,7 +487,7 @@ export class AutomationStore {
     }));
   }
 
-  runKeywordResearch(body: unknown) {
+  runKeywordResearch(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const seeds = ensureStringArray((body as { seeds?: unknown } | undefined)?.seeds, ["pipe repair"]);
     const createdAt = nowIso();
     const insertedKeywords: ReturnType<AutomationStore["listKeywords"]> = [];
@@ -323,7 +542,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[0].id,
       "keywords.research.run",
       "discovered",
-      { seeds, keywordCount: rows.length }
+      { seeds, keywordCount: rows.length },
+      context
     );
 
     for (const row of rows) {
@@ -349,7 +569,7 @@ export class AutomationStore {
     };
   }
 
-  approveKeyword(body: unknown) {
+  approveKeyword(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const keywordId = ensureString((body as { keywordId?: unknown } | undefined)?.keywordId, "keywordId");
     const keyword = this.getKeywordRow(keywordId);
 
@@ -359,7 +579,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[0].id,
       "keywords.approve",
       "approved",
-      { keywordId, keyword: keyword.keyword }
+      { keywordId, keyword: keyword.keyword },
+      context
     );
 
     return {
@@ -369,7 +590,7 @@ export class AutomationStore {
     };
   }
 
-  generateBrief(body: unknown) {
+  generateBrief(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const keywordId = ensureString((body as { keywordId?: unknown } | undefined)?.keywordId, "keywordId");
     const keyword = this.getKeywordRow(keywordId);
     const briefSeed = buildBriefSeed(keyword.keyword);
@@ -406,7 +627,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[1].id,
       "briefs.generate",
       "approved",
-      { keywordId, briefId }
+      { keywordId, briefId },
+      context
     );
 
     return {
@@ -436,7 +658,7 @@ export class AutomationStore {
     };
   }
 
-  generateOutline(body: unknown) {
+  generateOutline(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const briefId = ensureString((body as { briefId?: unknown } | undefined)?.briefId, "briefId");
     const brief = this.getBriefRow(briefId);
     const outline = buildOutlinePreview(brief.target_keyword);
@@ -444,7 +666,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[1].id,
       "outlines.generate",
       "complete",
-      { briefId }
+      { briefId },
+      context
     );
 
     return {
@@ -454,7 +677,7 @@ export class AutomationStore {
     };
   }
 
-  createDraft(body: unknown) {
+  createDraft(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const briefId = ensureString((body as { briefId?: unknown } | undefined)?.briefId, "briefId");
     const brief = this.getBriefRow(briefId);
     const markdown = computeMarkdown(brief.title, brief.target_keyword);
@@ -501,7 +724,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "posts.create-draft",
       "draft",
-      { briefId, postId }
+      { briefId, postId },
+      context
     );
 
     return {
@@ -514,7 +738,7 @@ export class AutomationStore {
     };
   }
 
-  humanizePost(body: unknown) {
+  humanizePost(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const payload = parseJson<Record<string, unknown>>(post.payload_json);
@@ -530,7 +754,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "posts.humanize",
       post.state,
-      { postId }
+      { postId },
+      context
     );
 
     return {
@@ -540,7 +765,7 @@ export class AutomationStore {
     };
   }
 
-  enhanceEeat(body: unknown) {
+  enhanceEeat(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const payload = parseJson<Record<string, unknown>>(post.payload_json);
@@ -561,7 +786,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "posts.enhance-eeat",
       post.state,
-      { postId }
+      { postId },
+      context
     );
 
     return {
@@ -572,7 +798,7 @@ export class AutomationStore {
     };
   }
 
-  insertStats(body: unknown) {
+  insertStats(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const payload = parseJson<Record<string, unknown>>(post.payload_json);
@@ -593,7 +819,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "posts.insert-stats",
       post.state,
-      { postId }
+      { postId },
+      context
     );
 
     return {
@@ -604,7 +831,7 @@ export class AutomationStore {
     };
   }
 
-  optimizeSeo(body: unknown) {
+  optimizeSeo(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const seoResult = evaluateSeoChecklist({
@@ -627,7 +854,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "seo.optimize",
       post.state,
-      { postId, seoScore: seoResult.score }
+      { postId, seoScore: seoResult.score },
+      context
     );
 
     return {
@@ -637,7 +865,7 @@ export class AutomationStore {
     };
   }
 
-  runQuality(body: unknown) {
+  runQuality(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const result = runPublicationReadiness({
@@ -675,7 +903,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "quality.run",
       "review",
-      { postId, reportId, passes: result.passes }
+      { postId, reportId, passes: result.passes },
+      context
     );
 
     return {
@@ -687,7 +916,7 @@ export class AutomationStore {
     };
   }
 
-  approveQuality(body: unknown) {
+  approveQuality(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const latestReport = this.database.prepare(
@@ -712,7 +941,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[2].id,
       "quality.approve",
       "approved",
-      { postId, previousState: post.state }
+      { postId, previousState: post.state },
+      context
     );
 
     return {
@@ -722,7 +952,7 @@ export class AutomationStore {
     };
   }
 
-  stagePublishDraft(body: unknown) {
+  stagePublishDraft(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
     const document = mapToSanityDocument({
@@ -738,7 +968,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[3].id,
       "publish.draft",
       post.state,
-      { postId }
+      { postId },
+      context
     );
 
     return {
@@ -748,7 +979,7 @@ export class AutomationStore {
     };
   }
 
-  schedulePublish(body: unknown) {
+  schedulePublish(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const scheduledFor = typeof (body as { scheduledFor?: unknown } | undefined)?.scheduledFor === "string"
       ? (body as { scheduledFor: string }).scheduledFor
@@ -761,7 +992,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[3].id,
       "publish.schedule",
       "scheduled",
-      { postId, scheduledFor }
+      { postId, scheduledFor },
+      context
     );
 
     return {
@@ -772,7 +1004,7 @@ export class AutomationStore {
     };
   }
 
-  publishPost(body: unknown) {
+  publishPost(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     const post = this.getPostRow(postId);
 
@@ -796,7 +1028,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[3].id,
       "publish.run",
       "published",
-      { postId, publishedAt }
+      { postId, publishedAt },
+      context
     );
 
     return {
@@ -808,7 +1041,7 @@ export class AutomationStore {
     };
   }
 
-  invalidateCache(body: unknown) {
+  invalidateCache(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     this.getPostRow(postId);
 
@@ -816,7 +1049,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[3].id,
       "publish.invalidate-cache",
       "published",
-      { postId }
+      { postId },
+      context
     );
 
     return {
@@ -826,7 +1060,7 @@ export class AutomationStore {
     };
   }
 
-  notifySitemap(body: unknown) {
+  notifySitemap(body: unknown, context: Partial<AutomationCommandContext> = {}) {
     const postId = ensureString((body as { postId?: unknown } | undefined)?.postId, "postId");
     this.getPostRow(postId);
 
@@ -834,7 +1068,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[3].id,
       "publish.notify-sitemap",
       "published",
-      { postId }
+      { postId },
+      context
     );
 
     return {
@@ -844,7 +1079,7 @@ export class AutomationStore {
     };
   }
 
-  syncAnalytics() {
+  syncAnalytics(context: Partial<AutomationCommandContext> = {}) {
     const posts = this.database.prepare("SELECT * FROM posts WHERE state = 'published'").all() as PostRow[];
     const snapshots: AnalyticsRow[] = [];
 
@@ -876,7 +1111,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[4].id,
       "analytics.sync",
       "succeeded",
-      { syncedPosts: snapshots.length }
+      { syncedPosts: snapshots.length },
+      context
     );
 
     return {
@@ -903,7 +1139,7 @@ export class AutomationStore {
     };
   }
 
-  evaluateRefresh() {
+  evaluateRefresh(context: Partial<AutomationCommandContext> = {}) {
     const posts = this.database.prepare("SELECT * FROM posts WHERE state = 'published'").all() as PostRow[];
     const recommendations = posts.map((post) => {
       const latestSnapshot = this.database.prepare(
@@ -932,7 +1168,8 @@ export class AutomationStore {
       milestone1WorkflowCatalog[4].id,
       "analytics.evaluate-refresh",
       "succeeded",
-      { recommendationCount: recommendations.length }
+      { recommendationCount: recommendations.length },
+      context
     );
 
     return {

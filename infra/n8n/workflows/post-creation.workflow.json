@@ -1,0 +1,268 @@
+{
+  "name": "BLOG-AUTOMATION - Post Creation",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "post-creation-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 420]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "post-creation-api-base-url",
+              "name": "apiBaseUrl",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_BASE_URL || \"http://localhost:4000\"}}"
+            },
+            {
+              "id": "post-creation-api-key",
+              "name": "apiKey",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_KEY || \"replace-me\"}}"
+            },
+            {
+              "id": "post-creation-correlation-id",
+              "name": "correlationId",
+              "type": "string",
+              "value": "={{\"post-creation-\" + $execution.id}}"
+            },
+            {
+              "id": "post-creation-brief-id",
+              "name": "briefId",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_DEFAULT_BRIEF_ID || \"replace-with-brief-id\"}}"
+            },
+            {
+              "id": "post-creation-draft-idempotency",
+              "name": "draftIdempotencyKey",
+              "type": "string",
+              "value": "={{\"post-create-draft-\" + $execution.id}}"
+            },
+            {
+              "id": "post-creation-humanize-idempotency",
+              "name": "humanizeIdempotencyKey",
+              "type": "string",
+              "value": "={{\"post-humanize-\" + $execution.id}}"
+            },
+            {
+              "id": "post-creation-eeat-idempotency",
+              "name": "eeatIdempotencyKey",
+              "type": "string",
+              "value": "={{\"post-eeat-\" + $execution.id}}"
+            },
+            {
+              "id": "post-creation-stats-idempotency",
+              "name": "statsIdempotencyKey",
+              "type": "string",
+              "value": "={{\"post-stats-\" + $execution.id}}"
+            },
+            {
+              "id": "post-creation-seo-idempotency",
+              "name": "seoIdempotencyKey",
+              "type": "string",
+              "value": "={{\"post-seo-\" + $execution.id}}"
+            },
+            {
+              "id": "post-creation-quality-idempotency",
+              "name": "qualityIdempotencyKey",
+              "type": "string",
+              "value": "={{\"post-quality-\" + $execution.id}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "post-creation-context",
+      "name": "Build Request Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [500, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.apiBaseUrl + \"/api/posts/create-draft\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$json.draftIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ briefId: $json.briefId }) }}"
+      },
+      "id": "create-draft-request",
+      "name": "Create Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [820, 420],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/posts/humanize\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.humanizeIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "humanize-draft-request",
+      "name": "Humanize Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 420],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/posts/enhance-eeat\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.eeatIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "enhance-eeat-request",
+      "name": "Enhance E-E-A-T",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1420, 420],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/posts/insert-stats\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.statsIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "insert-stats-request",
+      "name": "Insert Stats",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1720, 420],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/seo/optimize\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.seoIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "optimize-seo-request",
+      "name": "Optimize SEO",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2020, 420],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/quality/run\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.qualityIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "quality-run-request",
+      "name": "Run Quality Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2320, 420],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Build Request Context", "type": "main", "index": 0 }]]
+    },
+    "Build Request Context": {
+      "main": [[{ "node": "Create Draft", "type": "main", "index": 0 }]]
+    },
+    "Create Draft": {
+      "main": [[{ "node": "Humanize Draft", "type": "main", "index": 0 }]]
+    },
+    "Humanize Draft": {
+      "main": [[{ "node": "Enhance E-E-A-T", "type": "main", "index": 0 }]]
+    },
+    "Enhance E-E-A-T": {
+      "main": [[{ "node": "Insert Stats", "type": "main", "index": 0 }]]
+    },
+    "Insert Stats": {
+      "main": [[{ "node": "Optimize SEO", "type": "main", "index": 0 }]]
+    },
+    "Optimize SEO": {
+      "main": [[{ "node": "Run Quality Review", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "post-creation-v1"
+}

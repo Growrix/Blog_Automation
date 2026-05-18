@@ -1,9 +1,10 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import { acceptedEnvelope, okEnvelope } from "@blog-automation/shared";
-import { AppError, createAutomationStore, type AutomationStoreOptions } from "./state/automation-store";
+import { AppError, createAutomationStore, type AutomationCommandContext, type AutomationStoreOptions } from "./state/automation-store";
 import {
   apiKeyGuard,
   buildResponseMeta,
+  buildCommandContext,
   createRateLimitMiddleware,
   idempotencyKeyGuard,
   requestContextMiddleware,
@@ -30,6 +31,74 @@ function handleAppError(error: unknown, _request: Request, response: Response, _
   });
 }
 
+function extractWorkflowRunId(payload: unknown) {
+  if (typeof payload === "object" && payload !== null && "workflowRunId" in payload) {
+    const workflowRunId = (payload as { workflowRunId?: unknown }).workflowRunId;
+
+    if (typeof workflowRunId === "string") {
+      return workflowRunId;
+    }
+  }
+
+  return undefined;
+}
+
+function executeReadRoute(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+  routeId: string,
+  action: () => unknown
+) {
+  try {
+    response.status(200).json(okEnvelope(action(), buildResponseMeta(request, routeId)));
+  } catch (error) {
+    next(error);
+  }
+}
+
+function executeCommandRoute(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+  routeId: string,
+  action: (context: AutomationCommandContext) => unknown,
+  store: ReturnType<typeof createAutomationStore>
+) {
+  let executionId: string | undefined;
+
+  try {
+    const commandContext = buildCommandContext(request);
+    const started = store.beginCommandExecution(routeId, request.body, commandContext);
+
+    if (started.kind === "replay") {
+      response.status(started.responseStatus ?? 202).json(started.responseEnvelope);
+      return;
+    }
+
+    executionId = started.executionId;
+    const payload = action(commandContext);
+    const envelope = acceptedEnvelope(payload, buildResponseMeta(request, routeId));
+
+    if (executionId) {
+      store.completeCommandExecution(executionId, 202, envelope, extractWorkflowRunId(payload));
+    }
+
+    response.status(202).json(envelope);
+  } catch (error) {
+    if (executionId) {
+      const failure = store.failCommandExecution(executionId, request.body, error);
+
+      if (failure.state === "dead_letter") {
+        next(new AppError(`Command moved to dead letter after ${failure.attemptCount} failed attempts.`, 409));
+        return;
+      }
+    }
+
+    next(error);
+  }
+}
+
 export function createApp(options: AppOptions = {}) {
   const app = express();
   const store = createAutomationStore(options);
@@ -54,7 +123,8 @@ export function createApp(options: AppOptions = {}) {
         security: {
           apiKeyRequired: runtimeConfig.requireApiKey,
           rateLimitWindowMs: runtimeConfig.rateLimitWindowMs,
-          rateLimitMax: runtimeConfig.rateLimitMax
+          rateLimitMax: runtimeConfig.rateLimitMax,
+          workflowMaxAttempts: runtimeConfig.workflowMaxAttempts
         }
       }, {
         requestId: request.requestContext?.requestId ?? "unknown-request",
@@ -64,171 +134,87 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.post("/api/keywords/research/run", validateRouteBody("keywords.research.run"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.runKeywordResearch(request.body), buildResponseMeta(request, "keywords.research.run")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "keywords.research.run", (context) => store.runKeywordResearch(request.body, context), store);
   });
 
   app.post("/api/keywords/approve", validateRouteBody("keywords.approve"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.approveKeyword(request.body), buildResponseMeta(request, "keywords.approve")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "keywords.approve", (context) => store.approveKeyword(request.body, context), store);
   });
 
-  app.get("/api/keywords/opportunities", (_request, response, next) => {
-    try {
-      response.status(200).json(okEnvelope(store.listKeywords(), buildResponseMeta(_request, "keywords.opportunities.list")));
-    } catch (error) {
-      next(error);
-    }
+  app.get("/api/keywords/opportunities", (request, response, next) => {
+    executeReadRoute(request, response, next, "keywords.opportunities.list", () => store.listKeywords());
   });
 
   app.post("/api/briefs/generate", validateRouteBody("briefs.generate"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.generateBrief(request.body), buildResponseMeta(request, "briefs.generate")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "briefs.generate", (context) => store.generateBrief(request.body, context), store);
   });
 
   app.post("/api/outlines/generate", validateRouteBody("outlines.generate"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.generateOutline(request.body), buildResponseMeta(request, "outlines.generate")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "outlines.generate", (context) => store.generateOutline(request.body, context), store);
   });
 
   app.get("/api/briefs/:id", (request, response, next) => {
-    try {
-      response.status(200).json(okEnvelope(store.getBrief(request.params.id), buildResponseMeta(request, "briefs.get")));
-    } catch (error) {
-      next(error);
-    }
+    executeReadRoute(request, response, next, "briefs.get", () => store.getBrief(request.params.id));
   });
 
   app.post("/api/posts/create-draft", validateRouteBody("posts.create-draft"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.createDraft(request.body), buildResponseMeta(request, "posts.create-draft")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "posts.create-draft", (context) => store.createDraft(request.body, context), store);
   });
 
   app.post("/api/posts/humanize", validateRouteBody("posts.humanize"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.humanizePost(request.body), buildResponseMeta(request, "posts.humanize")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "posts.humanize", (context) => store.humanizePost(request.body, context), store);
   });
 
   app.post("/api/posts/enhance-eeat", validateRouteBody("posts.enhance-eeat"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.enhanceEeat(request.body), buildResponseMeta(request, "posts.enhance-eeat")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "posts.enhance-eeat", (context) => store.enhanceEeat(request.body, context), store);
   });
 
   app.post("/api/posts/insert-stats", validateRouteBody("posts.insert-stats"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.insertStats(request.body), buildResponseMeta(request, "posts.insert-stats")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "posts.insert-stats", (context) => store.insertStats(request.body, context), store);
   });
 
   app.post("/api/seo/optimize", validateRouteBody("seo.optimize"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.optimizeSeo(request.body), buildResponseMeta(request, "seo.optimize")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "seo.optimize", (context) => store.optimizeSeo(request.body, context), store);
   });
 
   app.post("/api/quality/run", validateRouteBody("quality.run"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.runQuality(request.body), buildResponseMeta(request, "quality.run")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "quality.run", (context) => store.runQuality(request.body, context), store);
   });
 
   app.post("/api/quality/approve", validateRouteBody("quality.approve"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.approveQuality(request.body), buildResponseMeta(request, "quality.approve")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "quality.approve", (context) => store.approveQuality(request.body, context), store);
   });
 
   app.post("/api/publish/draft", validateRouteBody("publish.draft"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.stagePublishDraft(request.body), buildResponseMeta(request, "publish.draft")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "publish.draft", (context) => store.stagePublishDraft(request.body, context), store);
   });
 
   app.post("/api/publish/schedule", validateRouteBody("publish.schedule"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.schedulePublish(request.body), buildResponseMeta(request, "publish.schedule")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "publish.schedule", (context) => store.schedulePublish(request.body, context), store);
   });
 
   app.post("/api/publish/run", validateRouteBody("publish.run"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.publishPost(request.body), buildResponseMeta(request, "publish.run")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "publish.run", (context) => store.publishPost(request.body, context), store);
   });
 
   app.post("/api/publish/invalidate-cache", validateRouteBody("publish.invalidate-cache"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.invalidateCache(request.body), buildResponseMeta(request, "publish.invalidate-cache")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "publish.invalidate-cache", (context) => store.invalidateCache(request.body, context), store);
   });
 
   app.post("/api/publish/notify-sitemap", validateRouteBody("publish.notify-sitemap"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.notifySitemap(request.body), buildResponseMeta(request, "publish.notify-sitemap")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "publish.notify-sitemap", (context) => store.notifySitemap(request.body, context), store);
   });
 
   app.post("/api/analytics/sync", validateRouteBody("analytics.sync"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.syncAnalytics(), buildResponseMeta(request, "analytics.sync")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "analytics.sync", (context) => store.syncAnalytics(context), store);
   });
 
   app.get("/api/analytics/weekly-report", (request, response, next) => {
-    try {
-      response.status(200).json(okEnvelope(store.weeklyReport(), buildResponseMeta(request, "analytics.weekly-report")));
-    } catch (error) {
-      next(error);
-    }
+    executeReadRoute(request, response, next, "analytics.weekly-report", () => store.weeklyReport());
   });
 
   app.post("/api/analytics/evaluate-refresh", validateRouteBody("analytics.evaluate-refresh"), (request, response, next) => {
-    try {
-      response.status(202).json(acceptedEnvelope(store.evaluateRefresh(), buildResponseMeta(request, "analytics.evaluate-refresh")));
-    } catch (error) {
-      next(error);
-    }
+    executeCommandRoute(request, response, next, "analytics.evaluate-refresh", (context) => store.evaluateRefresh(context), store);
   });
 
   app.use(handleAppError);

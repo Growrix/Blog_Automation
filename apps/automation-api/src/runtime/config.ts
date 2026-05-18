@@ -4,6 +4,7 @@ export interface RuntimeConfig {
   requireApiKey: boolean;
   rateLimitWindowMs: number;
   rateLimitMax: number;
+  workflowMaxAttempts: number;
 }
 
 export interface RuntimeConfigOverrides extends Partial<RuntimeConfig> {}
@@ -45,6 +46,7 @@ export function loadRuntimeConfig(overrides: RuntimeConfigOverrides = {}): Runti
   const requireApiKey = overrides.requireApiKey ?? parseBoolean(process.env.APP_REQUIRE_API_KEY, true);
   const rateLimitWindowMs = overrides.rateLimitWindowMs ?? parsePositiveInteger(process.env.APP_RATE_LIMIT_WINDOW_MS, 60_000);
   const rateLimitMax = overrides.rateLimitMax ?? parsePositiveInteger(process.env.APP_RATE_LIMIT_MAX, 120);
+  const workflowMaxAttempts = overrides.workflowMaxAttempts ?? parsePositiveInteger(process.env.APP_WORKFLOW_MAX_ATTEMPTS, 3);
 
   if (requireApiKey && apiKey.trim().length === 0) {
     throw new Error("APP_API_KEY must be set when API key enforcement is enabled.");
@@ -55,6 +57,7 @@ export function loadRuntimeConfig(overrides: RuntimeConfigOverrides = {}): Runti
     apiKey,
     requireApiKey,
     rateLimitWindowMs,
-    rateLimitMax
+    rateLimitMax,
+    workflowMaxAttempts
   };
 }

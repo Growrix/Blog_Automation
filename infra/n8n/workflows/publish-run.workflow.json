@@ -1,0 +1,240 @@
+{
+  "name": "BLOG-AUTOMATION - Publish Run",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "publish-run-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 380]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "publish-run-api-base-url",
+              "name": "apiBaseUrl",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_BASE_URL || \"http://localhost:4000\"}}"
+            },
+            {
+              "id": "publish-run-api-key",
+              "name": "apiKey",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_KEY || \"replace-me\"}}"
+            },
+            {
+              "id": "publish-run-correlation-id",
+              "name": "correlationId",
+              "type": "string",
+              "value": "={{\"publish-run-\" + $execution.id}}"
+            },
+            {
+              "id": "publish-run-post-id",
+              "name": "postId",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_DEFAULT_POST_ID || \"replace-with-post-id\"}}"
+            },
+            {
+              "id": "publish-run-draft-idempotency",
+              "name": "draftIdempotencyKey",
+              "type": "string",
+              "value": "={{\"publish-draft-\" + $execution.id}}"
+            },
+            {
+              "id": "publish-run-schedule-idempotency",
+              "name": "scheduleIdempotencyKey",
+              "type": "string",
+              "value": "={{\"publish-schedule-\" + $execution.id}}"
+            },
+            {
+              "id": "publish-run-run-idempotency",
+              "name": "runIdempotencyKey",
+              "type": "string",
+              "value": "={{\"publish-run-\" + $execution.id}}"
+            },
+            {
+              "id": "publish-run-sitemap-idempotency",
+              "name": "notifyIdempotencyKey",
+              "type": "string",
+              "value": "={{\"publish-sitemap-\" + $execution.id}}"
+            },
+            {
+              "id": "publish-run-cache-idempotency",
+              "name": "cacheIdempotencyKey",
+              "type": "string",
+              "value": "={{\"publish-cache-\" + $execution.id}}"
+            },
+            {
+              "id": "publish-run-scheduled-for",
+              "name": "scheduledFor",
+              "type": "string",
+              "value": "={{new Date(Date.now() + 3600000).toISOString()}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "publish-run-context",
+      "name": "Build Request Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [500, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.apiBaseUrl + \"/api/publish/draft\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$json.draftIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.postId }) }}"
+      },
+      "id": "publish-draft-request",
+      "name": "Stage CMS Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [820, 380],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/publish/schedule\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.scheduleIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId, scheduledFor: $item(0).$node[\"Build Request Context\"].json.scheduledFor }) }}"
+      },
+      "id": "publish-schedule-request",
+      "name": "Schedule Publish",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 380],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/publish/run\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.runIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "publish-run-request",
+      "name": "Publish Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1420, 380],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/publish/notify-sitemap\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.notifyIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "notify-sitemap-request",
+      "name": "Notify Sitemap",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1720, 380],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/publish/invalidate-cache\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}" },
+            { "name": "x-correlation-id", "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}" },
+            { "name": "x-idempotency-key", "value": "={{$item(0).$node[\"Build Request Context\"].json.cacheIdempotencyKey}}" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ postId: $json.data.postId }) }}"
+      },
+      "id": "invalidate-cache-request",
+      "name": "Invalidate Cache",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2020, 380],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Build Request Context", "type": "main", "index": 0 }]]
+    },
+    "Build Request Context": {
+      "main": [[{ "node": "Stage CMS Draft", "type": "main", "index": 0 }]]
+    },
+    "Stage CMS Draft": {
+      "main": [[{ "node": "Schedule Publish", "type": "main", "index": 0 }]]
+    },
+    "Schedule Publish": {
+      "main": [[{ "node": "Publish Post", "type": "main", "index": 0 }]]
+    },
+    "Publish Post": {
+      "main": [[{ "node": "Notify Sitemap", "type": "main", "index": 0 }]]
+    },
+    "Notify Sitemap": {
+      "main": [[{ "node": "Invalidate Cache", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "publish-run-v1"
+}

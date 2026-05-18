@@ -1,0 +1,174 @@
+{
+  "name": "BLOG-AUTOMATION - Brief Generation",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "brief-generation-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 320]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "brief-generation-api-base-url",
+              "name": "apiBaseUrl",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_BASE_URL || \"http://localhost:4000\"}}"
+            },
+            {
+              "id": "brief-generation-api-key",
+              "name": "apiKey",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_API_KEY || \"replace-me\"}}"
+            },
+            {
+              "id": "brief-generation-correlation-id",
+              "name": "correlationId",
+              "type": "string",
+              "value": "={{\"brief-generation-\" + $execution.id}}"
+            },
+            {
+              "id": "brief-generation-brief-idempotency",
+              "name": "briefIdempotencyKey",
+              "type": "string",
+              "value": "={{\"brief-generate-\" + $execution.id}}"
+            },
+            {
+              "id": "brief-generation-outline-idempotency",
+              "name": "outlineIdempotencyKey",
+              "type": "string",
+              "value": "={{\"outline-generate-\" + $execution.id}}"
+            },
+            {
+              "id": "brief-generation-keyword-id",
+              "name": "keywordId",
+              "type": "string",
+              "value": "={{$env.BLOG_AUTOMATION_DEFAULT_KEYWORD_ID || \"replace-with-keyword-id\"}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "brief-generation-context",
+      "name": "Build Request Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [520, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.apiBaseUrl + \"/api/briefs/generate\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$json.apiKey}}"
+            },
+            {
+              "name": "x-correlation-id",
+              "value": "={{$json.correlationId}}"
+            },
+            {
+              "name": "x-idempotency-key",
+              "value": "={{$json.briefIdempotencyKey}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ keywordId: $json.keywordId }) }}"
+      },
+      "id": "brief-generation-request",
+      "name": "Generate Brief",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [820, 320],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$item(0).$node[\"Build Request Context\"].json.apiBaseUrl + \"/api/outlines/generate\"}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{$item(0).$node[\"Build Request Context\"].json.apiKey}}"
+            },
+            {
+              "name": "x-correlation-id",
+              "value": "={{$item(0).$node[\"Build Request Context\"].json.correlationId}}"
+            },
+            {
+              "name": "x-idempotency-key",
+              "value": "={{$item(0).$node[\"Build Request Context\"].json.outlineIdempotencyKey}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ briefId: $json.data.briefId }) }}"
+      },
+      "id": "outline-generation-request",
+      "name": "Generate Outline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 320],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Request Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Request Context": {
+      "main": [
+        [
+          {
+            "node": "Generate Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Brief": {
+      "main": [
+        [
+          {
+            "node": "Generate Outline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "versionId": "brief-generation-v1"
+}

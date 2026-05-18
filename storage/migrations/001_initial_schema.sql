@@ -56,6 +56,37 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS command_executions (
+  id TEXT PRIMARY KEY,
+  route_id TEXT NOT NULL,
+  correlation_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  actor_type TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  state TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL,
+  response_status INTEGER,
+  response_json TEXT,
+  last_error TEXT,
+  workflow_run_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(route_id, idempotency_key)
+);
+
+CREATE TABLE IF NOT EXISTS dead_letters (
+  id TEXT PRIMARY KEY,
+  command_execution_id TEXT NOT NULL,
+  route_id TEXT NOT NULL,
+  correlation_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  actor_type TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  error_message TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS quality_reports (
   id TEXT PRIMARY KEY,
   post_id TEXT NOT NULL,
