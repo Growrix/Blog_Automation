@@ -43,6 +43,20 @@ Current status:
 - `npm run verify`
 - `npm run dev:api`
 
+## Local API Security Contract
+
+Protected `/api/*` routes now require:
+
+- `x-api-key`
+- `x-correlation-id` for trace continuity
+- `x-idempotency-key` on `POST` routes
+
+`/health` remains public.
+
+Default local development key from `.env.example`:
+
+- `APP_API_KEY=local-dev-api-key`
+
 ## Delivery Classification
 
 Current classification:
