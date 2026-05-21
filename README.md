@@ -25,6 +25,7 @@ Current status:
 - milestone-1 API and package runtime implemented
 - persisted idempotency and dead-letter handling added
 - importable n8n workflow templates added
+- central reusable service with per-site connectors now locked as the default reuse model
 
 ## Current Structure
 
@@ -66,3 +67,8 @@ Current classification:
 `milestone1_local_prototype_hardened`
 
 This means the isolated root now includes a working local API prototype, persisted execution durability, importable n8n workflow templates, and validated test coverage. External provider adapters, durable queue infrastructure, and deployment secrets are still the main remaining production gaps.
+
+Default reuse model:
+- BLOG-AUTOMATION runs as a separate reusable automation product/service
+- client sites integrate through per-site connectors
+- client-site repos should not embed BLOG-AUTOMATION runtime code by default
